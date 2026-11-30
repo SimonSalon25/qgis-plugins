@@ -12,6 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FX, PY = sys.argv[1], sys.argv[2]
 MUTATIONS = [
+    ("bundled library: source levels in a table of our own", "esri_tilecache_qgis/esri_tilecache/overviews.py",
+     "    con.executescript(_METADATA_DDL)\n",
+     '    con.executescript(_METADATA_DDL + "CREATE TABLE IF NOT EXISTS esri_tilecache_source_levels (t TEXT);")\n'),
     ("transform: x/y swapped", "sjtsk_qgis/algorithms.py",
      "portable.transform(g, src, dst, v.x(), v.y(), stats)", "portable.transform(g, src, dst, v.y(), v.x(), stats)"),
     ("5513 treated as 5514 without axis change", "sjtsk_qgis/algorithms.py",
