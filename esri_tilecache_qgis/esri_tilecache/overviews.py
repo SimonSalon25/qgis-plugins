@@ -16,6 +16,7 @@ tile statistics go to `gpkg_2d_gridded_tile_ancillary`.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -29,11 +30,24 @@ OVERVIEW_FORMAT = "JPEG"
 OVERVIEW_QUALITY = 82
 LOCK_TIMEOUT_S = 120
 JOURNAL_RESTORE_TIMEOUT_S = 60          # leaving WAL needs the file for itself
-SOURCE_LEVELS_TABLE = "esri_tilecache_source_levels"
-# where the lowest source level is looked up: (table, literal statement); the last one is for files written by
-# the Lesná mapa applications
-_SOURCE_LEVEL_LOOKUPS = (
-    (SOURCE_LEVELS_TABLE, "SELECT zoom_from FROM esri_tilecache_source_levels WHERE table_name=?"),
+# The lowest source level is kept as GDAL metadata of the tile table (GeoPackage metadata extension), not in a table
+# of our own: with any extra table in the file, GDAL 3.13.1 (QGIS 3.44.12) reports no CRS for the raster.
+SOURCE_ZOOM_KEY = "ESRI_TILECACHE_SOURCE_ZOOM_FROM"
+_GDAL_MD_URI = "http://gdal.org"
+_MD_ITEM = re.compile(r'<MDI key="%s">(-?\d+)</MDI>' % SOURCE_ZOOM_KEY)
+_METADATA_DDL = """
+CREATE TABLE IF NOT EXISTS gpkg_metadata (id INTEGER CONSTRAINT m_pk PRIMARY KEY ASC NOT NULL,
+  md_scope TEXT NOT NULL DEFAULT 'dataset', md_standard_uri TEXT NOT NULL, mime_type TEXT NOT NULL DEFAULT 'text/xml',
+  metadata TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS gpkg_metadata_reference (reference_scope TEXT NOT NULL, table_name TEXT,
+  column_name TEXT, row_id_value INTEGER, timestamp DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  md_file_id INTEGER NOT NULL, md_parent_id INTEGER,
+  CONSTRAINT crmr_mfi_fk FOREIGN KEY (md_file_id) REFERENCES gpkg_metadata(id),
+  CONSTRAINT crmr_mpi_fk FOREIGN KEY (md_parent_id) REFERENCES gpkg_metadata(id));
+"""
+# older files: a table of esri-tilecache <= 0.1.1 and of the Lesná mapa applications (table, literal statement)
+_LEGACY_SOURCE_LEVEL_LOOKUPS = (
+    ("esri_tilecache_source_levels", "SELECT zoom_from FROM esri_tilecache_source_levels WHERE table_name=?"),
     ("lj_povodne_urovne", "SELECT zoom_od FROM lj_povodne_urovne WHERE table_name=?"),
 )
 
@@ -83,22 +97,58 @@ def has_overviews(path, table: str) -> bool:
         con.close()
 
 
+def _gdal_table_metadata(con, table: str):
+    """(id, xml) of the GDAL metadata of a tile table, or None."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name='gpkg_metadata_reference'").fetchone():
+        return None
+    return con.execute("SELECT m.id, m.metadata FROM gpkg_metadata m JOIN gpkg_metadata_reference r "
+                       "ON r.md_file_id = m.id WHERE r.reference_scope = 'table' AND r.table_name = ? "
+                       "AND m.md_standard_uri = ? AND m.mime_type = 'text/xml' ORDER BY m.id LIMIT 1",
+                       (table, _GDAL_MD_URI)).fetchone()
+
+
 def record_source_levels(con, table: str, zoom_from: int) -> None:
-    """Record the lowest source (non-overview) zoom level; called by the converter."""
-    con.execute(f"CREATE TABLE IF NOT EXISTS {SOURCE_LEVELS_TABLE} "
-                "(table_name TEXT PRIMARY KEY, zoom_from INTEGER NOT NULL)")
-    con.execute(f"INSERT OR REPLACE INTO {SOURCE_LEVELS_TABLE} VALUES (?, ?)", (table, zoom_from))
+    """Record the lowest source (non-overview) zoom level as GDAL metadata of the table; called by the converter."""
+    con.executescript(_METADATA_DDL)
+    for t in ("gpkg_metadata", "gpkg_metadata_reference"):
+        if not con.execute("SELECT 1 FROM gpkg_extensions WHERE table_name=? AND extension_name='gpkg_metadata'",
+                           (t,)).fetchone():
+            con.execute("INSERT INTO gpkg_extensions VALUES (?, NULL, 'gpkg_metadata', "
+                        "'http://www.geopackage.org/spec120/#extension_metadata', 'read-write')", (t,))
+    item = f'<MDI key="{SOURCE_ZOOM_KEY}">{int(zoom_from)}</MDI>'
+    row = _gdal_table_metadata(con, table)
+    if row is None:
+        cur = con.execute("INSERT INTO gpkg_metadata (md_scope, md_standard_uri, mime_type, metadata) "
+                          "VALUES ('dataset', ?, 'text/xml', ?)",
+                          (_GDAL_MD_URI, f"<GDALMultiDomainMetadata><Metadata>{item}</Metadata>"
+                                         "</GDALMultiDomainMetadata>"))
+        con.execute("INSERT INTO gpkg_metadata_reference (reference_scope, table_name, md_file_id) "
+                    "VALUES ('table', ?, ?)", (table, cur.lastrowid))
+        return
+    md_id, xml = row
+    if _MD_ITEM.search(xml):
+        xml = _MD_ITEM.sub(lambda _m: item, xml, count=1)
+    elif "<Metadata>" in xml:
+        xml = xml.replace("<Metadata>", "<Metadata>" + item, 1)
+    else:
+        xml = xml.replace("</GDALMultiDomainMetadata>", f"<Metadata>{item}</Metadata></GDALMultiDomainMetadata>", 1)
+    con.execute("UPDATE gpkg_metadata SET metadata=? WHERE id=?", (xml, md_id))
 
 
 def source_zoom(path, table) -> int:
     """The lowest SOURCE level — only overviews lie below it.
 
-    A multi-level Esri cache keeps all copied levels as source levels (recorded by the converter). Without the
-    record (a GeoPackage from GDAL or another tool) only the finest level with tiles is a source level.
+    A multi-level Esri cache keeps all copied levels as source levels (recorded by the converter as GDAL metadata
+    of the table; files of esri-tilecache <= 0.1.1 and of the Lesná mapa applications have a table instead).
+    Without the record (a GeoPackage from GDAL or another tool) only the finest level with tiles is a source level.
     """
     con = _ro(path)
     try:
-        for name, sql in _SOURCE_LEVEL_LOOKUPS:
+        row = _gdal_table_metadata(con, table)
+        hit = _MD_ITEM.search(row[1]) if row else None
+        if hit:
+            return int(hit.group(1))
+        for name, sql in _LEGACY_SOURCE_LEVEL_LOOKUPS:
             if con.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone():
                 r = con.execute(sql, (table,)).fetchone()
                 if r is not None:
