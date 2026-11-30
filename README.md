@@ -51,6 +51,11 @@ Tested headless with QGIS 3.34.4 (Ubuntu 24.04): conversion of a Compact V1 .tpk
 Pillow, LERC refusal without `lerc`, .vtpk → MBTiles opened as a vector tile layer, S-JTSK transformations equal to
 PROJ with the official grid (< 0.1 mm), 5513 input, outside-grid counting, grid installation.
 
+Tested on Windows on 30 November 2026 in QGIS 4.4.0 (GDAL 3.13.3) and QGIS 3.44.12 (GDAL 3.13.1), run by the AI
+assistant in the QGIS of the first author: the same conversions and transformations (S-JTSK: up to 0.001 mm from the
+expected values). This test found that QGIS 3.44.12 showed GeoPackages converted by 0.1.1 without a CRS (an extra
+table in the file; fixed in 0.1.2, see the [esri-tilecache changelog](https://github.com/SimonSalon25/esri-tilecache/blob/main/CHANGELOG.md)).
+
 ## Funding
 
 Developed within the project **APVV-23-0289** *Increasing the operational reliability of linear power structures by using data from remote sensing*, supported by the Slovak Research and Development Agency (APVV).
