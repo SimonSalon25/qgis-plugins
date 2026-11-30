@@ -42,5 +42,5 @@
   "notes": "Developed within the project APVV-23-0289 \"Increasing the operational reliability of linear power structures by using data from remote sensing\", supported by the Slovak Research and Development Agency (APVV). Developed with a generative AI assistant (Claude, Anthropic) under the direction of the authors; see AI_DISCLOSURE.md in the library repositories https://github.com/SimonSalon25/sjtsk and https://github.com/SimonSalon25/esri-tilecache.",
   "language": "eng",
   "access_right": "open",
-  "version": "0.1.2"
+  "version": "0.1.3"
 }
