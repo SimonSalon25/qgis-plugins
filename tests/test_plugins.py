@@ -6,6 +6,7 @@
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 from pathlib import Path
@@ -53,6 +54,11 @@ def test_tpk_v1():
     check(abs(ext.xMinimum() - (ox + c0 * 512 * res)) < 1e-3 and abs(ext.yMaximum() - (oy - r0 * 512 * res)) < 1e-3,
           f"extent {ext.toString()}")
     check("5 tiles copied" in r["SUMMARY"] and "overviews" in r["SUMMARY"], f"summary {r['SUMMARY']}")
+    con = sqlite3.connect(OUT / "a.gpkg")
+    extra = [n for (n,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+             if n != "map" and not n.startswith(("gpkg_", "sqlite_", "rtree_"))]
+    con.close()
+    check(not extra, f"no extra table in the GeoPackage (GDAL 3.13.1 / QGIS 3.44.12 then loses the CRS): {extra}")
     check(layer.dataProvider().hasPyramids() or "overviews [4]" in r["SUMMARY"], "overviews present")
     try:
         processing.run("esritilecache:convert_tile_cache", {"INPUT": str(FX / "v1.tpk"), "OUTPUT": str(OUT / "a.gpkg")})
